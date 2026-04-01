@@ -1,4 +1,4 @@
-# contract-chunker
+# Contract Chunker
 
 Deterministic PDF preprocessor for contracts, collective agreements, policies, and similar legal-ish documents before RAG.
 
