@@ -157,10 +157,21 @@ def table_row(text: str) -> bool:
 
 def has_table(text: str) -> bool:
     run = 0
+    previous_columns = ()
     for line in text.split("\n"):
         run = run + 1 if table_row(line) else 0
         if run >= 3:
             return True
+        # Rate grids often have two rows per classification. Three aligned
+        # numeric columns distinguish those pairs from incidental spacing.
+        cells = list(re.finditer(r"\S.*?(?=[ \t]{3,}|\s*$)", line))
+        columns = tuple(cell.end() for cell in cells[-3:]
+                        if NUMBER_CELL_RE.fullmatch(cell[0])) if run and len(cells) >= 4 else ()
+        if len(columns) == len(previous_columns) == 3 and all(
+            abs(a - b) <= 3 for a, b in zip(columns, previous_columns)
+        ):
+            return True
+        previous_columns = columns
     return False
 
 
@@ -403,7 +414,7 @@ def find_sections(source: Source) -> list[Section]:
     lines = source.lines
     if not lines:
         return []
-    by_page = Counter(line.page for line in lines if index_line(line.key))
+    last_entry = {line.page: i for i, line in enumerate(lines) if index_line(line.key)}
     first_on_page = {line.page: i for i, line in reversed(list(enumerate(lines)))}
     sections = [Section("front_matter", "Front matter", 0, len(lines))]
     next_heading = 0
@@ -413,7 +424,13 @@ def find_sections(source: Source) -> list[Section]:
         key = line.key
         previous = sections[-1]
         following = lines[i + 1] if i + 1 < len(lines) else None
-        listing = by_page[line.page] >= 2
+        entries_ahead = i < last_entry.get(line.page, -1)
+        in_navigation = previous.kind in {"contents", "index"}
+        if in_navigation and not entries_ahead and line.page + 1 not in last_entry:
+            # Unidentified text after the listings stays available as source.
+            previous.stop = i
+            previous = Section("document", "Document text", i, len(lines))
+            sections.append(previous)
         page_heading = i <= first_on_page[line.page] + 1
         kind, title, article, label = "", key, "", ""
         match = ARTICLE_RE.fullmatch(key)
@@ -437,7 +454,7 @@ def find_sections(source: Source) -> list[Section]:
                     break
             explicit = key.startswith("ARTICLE ") or line.text.lstrip().startswith("#")
             plausible_title = inline_title and title_line(inline_title)
-            if listing and not nearby_clause:
+            if in_navigation and entries_ahead and not nearby_clause:
                 continue
             if inline_title:
                 if not plausible_title or not (explicit or nearby_clause or (page_heading and independent_context)):
@@ -449,13 +466,13 @@ def find_sections(source: Source) -> list[Section]:
             kind = "article"
             label = f"{key.split()[0]} {article}"
             title = inline_title or (following.key if following and title_line(following.key) else "")
-        elif listing:
-            kind = named_heading(key) if page_heading else ""
-            if kind == "addendum":
-                kind, title = "index", "Addenda index"
-            if kind not in {"contents", "index"}:
-                continue
+        elif page_heading and entries_ahead and named_heading(key) == "addendum" and (
+                in_navigation or (following and index_line(following.key))):
+            kind, title = "index", "Addenda index"
         elif division := DIVISION_RE.fullmatch(key):
+            if (in_navigation and entries_ahead
+                    and not (following and paragraph_label(lines, i + 1, ""))):
+                continue
             designator, identifier, inline_title = division.groups()
             kind, label = designator.lower(), f"{designator} {identifier}"
             if inline_title:
@@ -629,7 +646,7 @@ def build_records(source: Source, sections: list[Section], pdf_name: str,
             boundaries = [i for i, _ in clauses if i > first]
             if section.kind == "definitions":
                 boundaries = [i for i in range(first + 1, stop)
-                              if re.match(r"^[A-Z][.)]?\\s+\\S", source.lines[i].key)]
+                              if re.match(r"^[A-Z][.)]?\s+\S", source.lines[i].key)]
             elif section.kind in {"contents", "index", "front_matter"}:
                 boundaries = [i for i in range(first + 1, stop)
                               if source.lines[i].page != source.lines[i - 1].page]

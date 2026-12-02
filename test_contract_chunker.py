@@ -62,6 +62,21 @@ class StructureTests(unittest.TestCase):
             self.assertEqual(record.line_start, source.markdown.count("\n", 0, record.source_start) + 1)
             self.assertEqual(record.line_end, source.markdown.count("\n", 0, record.source_end - 1) + 1)
 
+    def test_navigation_can_end_mid_page(self):
+        source = make_source(
+            "TABLE OF CONTENTS\nInvoices .... 2\nSuppliers .... 3\n\n"
+            "DEFINITIONS\nA. Vendor means an accredited supplier.\n\n"
+            "SCHEDULE A\nInspect each sample invoice.",
+            "INDEX\nInvoice .... 1\nVendor .... 2\n\nKeep records for three years.",
+        )
+        records = chunks(source)
+        self.assertEqual([record.section_type for record in records],
+                         ["contents", "definitions", "supplement", "index", "document"])
+        for record, expected in zip(records, (
+            "Invoices .... 2", "Vendor means", "sample invoice", "Vendor .... 2", "three years",
+        )):
+            self.assertIn(expected, source.markdown[record.source_start:record.source_end])
+
     def test_duplicate_printed_labels_have_unique_files_and_locations(self):
         source = make_source(
             "ARTICLE 5\nPayments\n5.1 First occurrence.\n\n5.2 Other provision.",
@@ -75,6 +90,16 @@ class StructureTests(unittest.TestCase):
         self.assertEqual([(r.page_start, r.page_end) for r in records], [(1, 1), (2, 2), (2, 2)])
         self.assertIn("5.1(b) Second", records[1].text)
         self.assertIn("5.1, Third", records[2].text)
+
+    def test_two_aligned_rows_preserve_layout_for_rate_grids(self):
+        from contract_chunker import has_table
+        header = "                     Year One     Year Two     Year Three\n"
+        rates = ("Class A\n"
+                 "Per hour                  3.20         3.50           3.75\n"
+                 "Per day                  25.60        28.00          30.00\n")
+        self.assertTrue(has_table(header + rates))
+        self.assertFalse(has_table(header + rates.replace("        28.00", "                    28.00")))
+        self.assertFalse(has_table("Some text    3.50    3.75\nOther text   28.00   30.00\n"))
 
     def test_heading_detection_does_not_rewrite_the_source(self):
         text = "  ARTICLE\t 23A  \nHours of W\u00adork\n23A.1   Units  \n\n\nI\n12\n"
@@ -200,6 +225,15 @@ class LimitsTests(unittest.TestCase):
             self.assertIn("## Paragraph 7.1", record.text)
             self.assertLessEqual(len(record.text), 150)
             self.assertLessEqual(len(record.text.splitlines()), 9)
+
+    def test_lettered_definitions_keep_multiline_entries_together(self):
+        first = "A. Depot means the place\nwhere fictional trams are stored.\n"
+        second = "B. Shift means a rostered period\nof fictional driving.\n"
+        source = make_source("DEFINITIONS\n" + first + second.rstrip("\n"))
+        records = chunks(source, max_chars=95)
+        bodies = [source.markdown[r.source_start:r.source_end] for r in records]
+        self.assertIn(first, bodies)
+        self.assertIn(second, bodies)
 
     def test_tiny_limits_make_progress_even_between_pages(self):
         source = make_source("DEFINITIONS\n45", "\n\n", "IV")
